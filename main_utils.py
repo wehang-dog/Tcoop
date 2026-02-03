@@ -66,6 +66,9 @@ def parse_option():
     parser.add_argument("--butd_cls", action="store_true")
     parser.add_argument("--augment_det", action="store_true")
     parser.add_argument("--num_workers", type=int, default=4)
+    parser.add_argument("--use_collab_fusion", action="store_true", help="Enable mid-level feature collaboration across platforms.")
+    parser.add_argument("--collab_fusion", default="gate", choices=["gate", "mean", "attn"], help="Fusion strategy for collaborative features.")
+    parser.add_argument("--collab_attention_heads", type=int, default=8, help="Number of heads for attention-based collaboration.")
 
     # Training
     parser.add_argument("--start_epoch", type=int, default=1)
@@ -430,7 +433,12 @@ class BaseTrainTester:
 
     @staticmethod
     def _get_inputs(batch_data):
-        return {"point_clouds": batch_data["point_clouds"].float(), "text": batch_data["utterances"]}
+        inputs = {"point_clouds": batch_data["point_clouds"].float(), "text": batch_data["utterances"]}
+        if "collab_point_clouds" in batch_data:
+            inputs["collab_point_clouds"] = batch_data["collab_point_clouds"].float()
+        if "collab_mask" in batch_data:
+            inputs["collab_mask"] = batch_data["collab_mask"].bool()
+        return inputs
 
     @staticmethod
     def _compute_loss(end_points, criterion, set_criterion, args):

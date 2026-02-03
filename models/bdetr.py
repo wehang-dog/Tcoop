@@ -16,7 +16,7 @@ import torch.nn as nn
 from transformers import RobertaModel, RobertaTokenizerFast
 from .point_backbone_module_v2 import Point_Backbone_V2, get_cfg
 from .backbone_module import Pointnet2Backbone
-from .modules import PointsObjClsModule, GeneralSamplingModule, ClsAgnosticPredictHead, PositionEmbeddingLearned
+from .modules import FeatureCollaboration, PointsObjClsModule, GeneralSamplingModule, ClsAgnosticPredictHead, PositionEmbeddingLearned
 from .encoder_decoder_layers import BiEncoder, BiEncoderLayer, BiDecoderLayer
 import ipdb
 
@@ -53,6 +53,9 @@ class BeaUTyDETR(nn.Module):
         butd=True,
         pointnet_ckpt=None,
         self_attend=True,
+        use_collab_fusion=False,
+        collab_fusion="gate",
+        collab_attention_heads=8,
     ):
         """Initialize layers."""
         super().__init__()
@@ -62,6 +65,7 @@ class BeaUTyDETR(nn.Module):
         self.self_position_embedding = self_position_embedding
         self.contrastive_align_loss = contrastive_align_loss
         self.butd = butd
+        self.use_collab_fusion = use_collab_fusion
 
         # Visual encoder
         # ipdb.set_trace()
@@ -95,6 +99,10 @@ class BeaUTyDETR(nn.Module):
             d_model, dropout=0.1, activation="relu", n_heads=8, dim_feedforward=256, self_attend_lang=self_attend, self_attend_vis=self_attend, use_butd_enc_attn=butd
         )
         self.cross_encoder = BiEncoder(bi_layer, 3)
+
+        # Mid-level feature collaboration
+        if self.use_collab_fusion:
+            self.collab_fusion = FeatureCollaboration(d_model, fusion=collab_fusion, num_heads=collab_attention_heads)
 
         # Query initialization
         self.points_obj_cls = PointsObjClsModule(d_model)
@@ -141,6 +149,21 @@ class BeaUTyDETR(nn.Module):
         end_points["text_feats"] = text_feats
         end_points["text_attention_mask"] = text_attention_mask
         end_points["tokenized"] = tokenized
+
+        collab_point_clouds = inputs.get("collab_point_clouds")
+        if self.use_collab_fusion and collab_point_clouds is not None:
+            batch_size, num_agents, num_points, num_channels = collab_point_clouds.shape
+            collab_point_clouds = collab_point_clouds.view(batch_size * num_agents, num_points, num_channels)
+            collab_end_points = self.backbone_net(collab_point_clouds)
+            collab_features = collab_end_points["fp2_features"]
+            collab_xyz = collab_end_points["fp2_xyz"]
+            collab_features = collab_features.view(batch_size, num_agents, *collab_features.shape[1:])
+            collab_xyz = collab_xyz.view(batch_size, num_agents, *collab_xyz.shape[1:])
+            end_points["collab_fp2_features"] = collab_features
+            end_points["collab_fp2_xyz"] = collab_xyz
+            if "collab_mask" in inputs:
+                end_points["collab_mask"] = inputs["collab_mask"]
+
         return end_points
 
     def _generate_queries(self, xyz, features, end_points):
@@ -176,6 +199,11 @@ class BeaUTyDETR(nn.Module):
         points_features = end_points["fp2_features"]  # (B, F, points)
         text_feats = end_points["text_feats"]  # (B, L, F)
         text_padding_mask = end_points["text_attention_mask"]  # (B, L)
+
+        if self.use_collab_fusion and "collab_fp2_features" in end_points:
+            collab_mask = end_points.get("collab_mask")
+            points_features = self.collab_fusion(points_features, end_points["collab_fp2_features"], collab_mask=collab_mask)
+            end_points["collab_fused_features"] = points_features
 
         # Box encoding
         if self.butd:

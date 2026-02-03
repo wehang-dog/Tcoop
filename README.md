@@ -210,6 +210,18 @@ bash scripts/train_quad.sh    # Quadruped only
 - Training logs: `logs/Train_<datasets>_Val_<datasets>/<timestamp>/log.txt`
 - TensorBoard logs: `logs/Train_<datasets>_Val_<datasets>/<timestamp>/tensorboard/`
 
+### Collaborative Feature Fusion (Optional)
+
+Enable mid-level feature collaboration across platforms by passing collaborative point clouds to the model:
+
+```bash
+python train_dist_mod.py --use_collab_fusion --collab_fusion gate
+```
+
+Data loaders should provide:
+- `collab_point_clouds`: tensor shaped `(B, K, N, C)` for K collaborating platforms.
+- `collab_mask`: optional `(B, K)` boolean mask for valid collaborators.
+
 
 ### Evaluation
 
