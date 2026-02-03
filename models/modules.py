@@ -10,6 +10,7 @@
 # ------------------------------------------------------------------------
 
 import numpy as np
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -80,6 +81,68 @@ class GeneralSamplingModule(nn.Module):
         new_features = gather_operation(features, sample_inds).contiguous()
 
         return new_xyz, new_features, sample_inds
+
+
+class FeatureCollaboration(nn.Module):
+    """Fuse mid-level point features from multiple platforms."""
+
+    def __init__(self, d_model, fusion="gate", num_heads=8):
+        super().__init__()
+        if fusion not in {"gate", "mean", "attn"}:
+            raise ValueError(f"Unsupported fusion type: {fusion}")
+        self.fusion = fusion
+        if fusion == "gate":
+            self.gate = nn.Sequential(
+                nn.Conv1d(d_model * 2, d_model, 1, bias=False),
+                nn.BatchNorm1d(d_model),
+                nn.Sigmoid(),
+            )
+        elif fusion == "attn":
+            self.attn = nn.MultiheadAttention(d_model, num_heads=num_heads, batch_first=True)
+            self.attn_norm = nn.LayerNorm(d_model)
+
+    def _masked_collab_mean(self, collab_features, collab_mask):
+        if collab_mask is None:
+            return collab_features.mean(dim=1)
+        weights = collab_mask.float()
+        weights = weights / (weights.sum(dim=1, keepdim=True) + 1e-6)
+        return (collab_features * weights[:, :, None, None]).sum(dim=1)
+
+    def forward(self, base_features, collab_features, collab_mask=None):
+        """
+        Args:
+            base_features: (B, F, N)
+            collab_features: (B, K, F, N)
+            collab_mask: (B, K) or None
+        Returns:
+            fused features: (B, F, N)
+        """
+        if collab_features is None:
+            return base_features
+        if collab_features.dim() != 4:
+            raise ValueError("collab_features must be a 4D tensor of shape (B, K, F, N).")
+
+        if self.fusion == "mean":
+            collab_mean = self._masked_collab_mean(collab_features, collab_mask)
+            return 0.5 * (base_features + collab_mean)
+
+        if self.fusion == "attn":
+            base_tokens = base_features.transpose(1, 2).contiguous()
+            collab_tokens = collab_features.permute(0, 1, 3, 2).contiguous()
+            batch_size, num_agents, num_points, feat_dim = collab_tokens.shape
+            collab_tokens = collab_tokens.view(batch_size, num_agents * num_points, feat_dim)
+            key_padding_mask = None
+            if collab_mask is not None:
+                invalid = ~collab_mask.bool()
+                key_padding_mask = invalid[:, :, None].expand(batch_size, num_agents, num_points)
+                key_padding_mask = key_padding_mask.reshape(batch_size, num_agents * num_points)
+            attn_out, _ = self.attn(base_tokens, collab_tokens, collab_tokens, key_padding_mask=key_padding_mask)
+            fused = self.attn_norm(base_tokens + attn_out)
+            return fused.transpose(1, 2).contiguous()
+
+        collab_mean = self._masked_collab_mean(collab_features, collab_mask)
+        gate = self.gate(torch.cat([base_features, collab_mean], dim=1))
+        return base_features + gate * collab_mean
 
 
 class ThreeLayerMLP(nn.Module):

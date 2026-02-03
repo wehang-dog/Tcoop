@@ -100,15 +100,23 @@ class TrainTester(BaseTrainTester):
             butd=args.butd or args.butd_gt or args.butd_cls,
             pointnet_ckpt=args.pp_checkpoint,
             self_attend=args.self_attend,
+            use_collab_fusion=args.use_collab_fusion,
+            collab_fusion=args.collab_fusion,
+            collab_attention_heads=args.collab_attention_heads,
         )
         return model
 
     @staticmethod
     def _get_inputs(batch_data):
-        return {
+        inputs = {
             "point_clouds": batch_data["point_clouds"].float(),
             "text": batch_data["utterances"],
         }
+        if "collab_point_clouds" in batch_data:
+            inputs["collab_point_clouds"] = batch_data["collab_point_clouds"].float()
+        if "collab_mask" in batch_data:
+            inputs["collab_mask"] = batch_data["collab_mask"].bool()
+        return inputs
 
     @torch.no_grad()
     def evaluate_one_epoch(self, epoch, test_loader, model, criterion, set_criterion, args):
